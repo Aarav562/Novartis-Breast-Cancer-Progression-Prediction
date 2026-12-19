@@ -221,3 +221,14 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Kaggle competition data (rules forbid redistribution) and credentials
+/data/
+/outputs/
+*.csv
+*.parquet
+*.zip
+*.pkl
+kaggle.json
+.env.*
+!.env.example

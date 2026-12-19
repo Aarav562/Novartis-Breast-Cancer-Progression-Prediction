@@ -1,0 +1,128 @@
+"""Repeated, event-stratified cross-validation.
+
+  python src/run_cv.py tune      pick hyper-parameters (folds seeded 1000+)
+  python src/run_cv.py report    score the chosen models (folds seeded 0+)
+  python src/run_cv.py nested    re-tune inside every training fold, which shows
+                                 how much the fixed settings flatter the score
+"""
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from joblib import Parallel, delayed
+from sklearn.model_selection import StratifiedKFold
+
+sys.path.insert(0, str(Path(__file__).parent))
+import pipeline as P
+
+JOBS = 7  # leaves room to run two modes side by side on 16 threads
+FOLDS = 5
+
+
+def cindex(time, event, risk):
+    """Harrell's C exactly as defined on the competition's Evaluation page."""
+    t, e, r = np.asarray(time), np.asarray(event).astype(bool), np.asarray(risk)
+    ok = e[:, None] & ((t[:, None] < t) | ((t[:, None] == t) & ~e))
+    diff = r[:, None] - r
+    return ((diff > 0)[ok].sum() + 0.5 * (diff == 0)[ok].sum()) / ok.sum()
+
+
+def splits(time, event, repeats, seed0):
+    """Stratify on event status crossed with tertiles of time."""
+    tert = pd.Series(time).groupby(np.asarray(event)).transform(
+        lambda s: pd.qcut(s, 3, labels=False)).to_numpy()
+    strata = np.asarray(event) * 3 + tert
+    for r in range(repeats):
+        kf = StratifiedKFold(FOLDS, shuffle=True, random_state=seed0 + r)
+        for k, (a, b) in enumerate(kf.split(strata, strata)):
+            yield r, k, a, b
+
+
+def load():
+    main, tables = P.load_split("data", "train")
+    return P.build_features(main, tables), main.PROGRESSDAY.to_numpy(), main.PROGRESS.to_numpy()
+
+
+def summarise(df):
+    """Mean over folds; SD is between repeats (each repeat averaged over folds)."""
+    by_rep = df.groupby("repeat").mean().drop(columns="fold")
+    return pd.DataFrame({"mean": by_rep.mean(), "sd_repeats": by_rep.std(),
+                         "sd_folds": df.drop(columns=["repeat", "fold"]).std()}).round(4)
+
+
+def tune(repeats=3):
+    X, t, e = load()
+    grid = {f"cox pen={p}": P.RidgeCox(p) for p in (0.01, 0.03, 0.1, 0.3, 1.0)}
+    for obj in ("cox", "aft"):
+        for depth in (1, 2, 3):
+            for rounds in (100, 200, 400):
+                grid[f"gb_{obj} d={depth} n={rounds}"] = P.BoostedSurvival(obj, rounds, depth)
+
+    def one(r, k, a, b):
+        row = dict(repeat=r, fold=k)
+        for name, m in grid.items():
+            row[name] = cindex(t[b], e[b], m.fit(X.iloc[a], t[a], e[a]).predict(X.iloc[b]))
+        return row
+    df = pd.DataFrame(Parallel(JOBS)(delayed(one)(*s) for s in splits(t, e, repeats, 1000)))
+    print(summarise(df).to_string())
+
+
+def report(repeats=10):
+    X, t, e = load()
+    portable = X.drop(columns=P.COLLECTION_DEPENDENT)
+    # Rough stand-in for trial participants: good performance status and fully
+    # assessed. It is still registry data, so it is a sanity check, not a test.
+    trial_like = ((X.ECOG_last <= 1) & X.qtcf_last.notna() & X.SCORE1_last.notna()).to_numpy()
+    print(f"trial-like patients: {trial_like.sum()} of {len(X)}")
+
+    def one(r, k, a, b):
+        row, pred = dict(repeat=r, fold=k), {}
+        for tag, F in (("", X), (" [portable]", portable)):
+            A, B = F.iloc[a], F.iloc[b]
+            c = P.RidgeCox(**P.COX).fit(A, t[a], e[a]).predict(B)
+            g1 = P.BoostedSurvival(**P.GB_COX, seeds=3).fit(A, t[a], e[a]).predict(B)
+            g2 = P.BoostedSurvival(**P.GB_AFT, seeds=3).fit(A, t[a], e[a]).predict(B)
+            gb = P.rank_average([g1, g2])
+            pred.update({"cox" + tag: c, "gb_cox" + tag: g1, "gb_aft" + tag: g2,
+                         "gb_avg" + tag: gb, "blend" + tag: P.rank_average([c, gb])})
+        row.update({n: cindex(t[b], e[b], p) for n, p in pred.items()})
+        s = trial_like[b]
+        row.update({n + " {trial-like}": cindex(t[b][s], e[b][s], p[s])
+                    for n, p in pred.items() if "[" not in n or n.startswith("blend")})
+        return row
+    df = pd.DataFrame(Parallel(JOBS)(delayed(one)(*s) for s in splits(t, e, repeats, 0)))
+    df.to_csv("outputs/cv_folds.csv", index=False)
+    print(summarise(df).to_string())
+    for a, b in (("blend", "cox"), ("blend", "gb_avg"), ("cox", "gb_avg"),
+                 ("blend", "blend [portable]")):
+        d = df[a] - df[b]
+        print(f"{a} - {b}: {d.mean():+.4f}, wins {(d > 0).mean():.0%} of {len(d)} folds")
+
+
+def nested(repeats=5):
+    X, t, e = load()
+    cox = [P.RidgeCox(p) for p in (0.03, 0.1, 0.3, 1.0)]
+    gbs = {o: [P.BoostedSurvival(o, n, d) for d in (1, 2) for n in (100, 200)]
+           for o in ("cox", "aft")}
+
+    def best(models, a, seed):
+        score = np.zeros(len(models))
+        for _, _, i, j in splits(t[a], e[a], 1, seed):
+            i, j = a[i], a[j]
+            score += [cindex(t[j], e[j], m.fit(X.iloc[i], t[i], e[i]).predict(X.iloc[j]))
+                      for m in models]
+        return models[int(score.argmax())].fit(X.iloc[a], t[a], e[a])
+
+    def one(r, k, a, b):
+        c, g1, g2 = (best(m, a, 5000 + r).predict(X.iloc[b])
+                     for m in (cox, gbs["cox"], gbs["aft"]))
+        gb = P.rank_average([g1, g2])
+        pred = dict(cox=c, gb_avg=gb, blend=P.rank_average([c, gb]))
+        return dict(repeat=r, fold=k, **{n: cindex(t[b], e[b], p) for n, p in pred.items()})
+    df = pd.DataFrame(Parallel(JOBS)(delayed(one)(*s) for s in splits(t, e, repeats, 0)))
+    print(summarise(df).to_string())
+
+
+if __name__ == "__main__":
+    dict(tune=tune, report=report, nested=nested)[sys.argv[1]]()
