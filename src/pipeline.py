@@ -248,8 +248,8 @@ GB_COX = dict(objective="cox", rounds=100, depth=2, min_child=10.0)
 GB_AFT = dict(objective="aft", rounds=100, depth=2, min_child=10.0)
 
 
-def fit_predict(X, time, event, X_test, groups, seeds=10, nthread=4):
-    """Fit all three models on all training rows; return the blended ranking."""
+def fit_predict_v1(X, time, event, X_test, groups, seeds=10, nthread=4):
+    """First submission (public score 0.71), kept for comparison. See ensemble.py."""
     X, X_test = (F.drop(columns=COLLECTION_DEPENDENT) for F in (X, X_test))
     cox = RidgeCox(**COX).fit(X, time, event).predict(X_test)
     gbs = [BoostedSurvival(**c, seeds=seeds, nthread=nthread).fit(X, time, event).predict(X_test)

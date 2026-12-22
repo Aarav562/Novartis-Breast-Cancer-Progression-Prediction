@@ -2,6 +2,8 @@
 
   python src/run_cv.py tune      pick hyper-parameters (folds seeded 1000+)
   python src/run_cv.py report    score the chosen models (folds seeded 0+)
+  python src/run_cv.py v2        compare the current ensemble with the first submission
+  python src/run_cv.py shift     train on one patient type, test on a different one
   python src/run_cv.py nested    re-tune inside every training fold, which shows
                                  how much the fixed settings flatter the score
 """
@@ -14,6 +16,7 @@ from joblib import Parallel, delayed
 from sklearn.model_selection import StratifiedKFold
 
 sys.path.insert(0, str(Path(__file__).parent))
+import ensemble as E
 import pipeline as P
 
 JOBS = 7  # leaves room to run two modes side by side on 16 threads
@@ -124,5 +127,59 @@ def nested(repeats=5):
     print(summarise(df).to_string())
 
 
+def _old_and_new(X_old, X, t, e, a, b, seeds):
+    """Predictions for rows b from the first submission's recipe and the current one."""
+    A, B = X_old.iloc[a], X_old.iloc[b]
+    gb = [P.BoostedSurvival(**c, seeds=3).fit(A, t[a], e[a]).predict(B)
+          for c in (P.GB_COX, P.GB_AFT)]
+    cox = P.RidgeCox(**P.COX).fit(A, t[a], e[a]).predict(B)
+    parts = E.predict_parts(X.iloc[a], t[a], e[a], X.iloc[b], seeds=seeds)
+    return dict(first_submission=P.rank_average([cox, P.rank_average(gb)]), **parts,
+                ensemble=E.blend(parts))
+
+
+def _load_both():
+    main, tables = P.load_split("data", "train")
+    X_old = P.build_features(main, tables).drop(columns=P.COLLECTION_DEPENDENT)
+    return main, X_old, E.build_history_features(main, tables)
+
+
+def v2(repeats=6):
+    main, X_old, X = _load_both()
+    t, e = main.PROGRESSDAY.to_numpy(), main.PROGRESS.to_numpy()
+
+    def one(r, k, a, b):
+        pred = _old_and_new(X_old, X, t, e, a, b, seeds=1)
+        return dict(repeat=r, fold=k, **{n: cindex(t[b], e[b], p) for n, p in pred.items()})
+    df = pd.DataFrame(Parallel(JOBS)(delayed(one)(*s) for s in splits(t, e, repeats, 0)))
+    df.to_csv("outputs/cv_folds_v2.csv", index=False)
+    print(summarise(df).to_string())
+    d = df.ensemble - df.first_submission
+    print(f"ensemble - first submission: {d.mean():+.4f}, wins {(d > 0).mean():.0%} of {len(d)}")
+
+
+def shift():
+    """No trial patients are labelled, so hold out whole patient types instead."""
+    main, X_old, X = _load_both()
+    t, e = main.PROGRESSDAY.to_numpy(), main.PROGRESS.to_numpy()
+    held_out = {
+        "fit and fully assessed": ((X_old.ECOG_last <= 1) & X_old.qtcf_last.notna()
+                                   & X_old.SCORE1_last.notna()),
+        "premenopausal or <50": (main.MENOSTAT == 1) | (main.AGEGROUP == 1),
+        "on anastrozole/letrozole": main.THERAPY2 == 1,
+        "on fulvestrant": main.THERAPY1 == 1,
+        "metastatic at diagnosis": main.STAGEINIT == 8,
+        "age 70+": main.AGEGROUP >= 4,
+    }
+
+    def one(name, mask):
+        a, b = np.flatnonzero(~mask), np.flatnonzero(mask)
+        pred = _old_and_new(X_old, X, t, e, a, b, seeds=3)
+        return dict(held_out=name, n=len(b), **{n: cindex(t[b], e[b], p) for n, p in pred.items()})
+    df = pd.DataFrame(Parallel(JOBS)(delayed(one)(n, m.to_numpy()) for n, m in held_out.items()))
+    print(df.round(3).to_string(index=False))
+    print(df.drop(columns=["held_out", "n"]).mean().round(4).to_string())
+
+
 if __name__ == "__main__":
-    dict(tune=tune, report=report, nested=nested)[sys.argv[1]]()
+    dict(tune=tune, report=report, nested=nested, v2=v2, shift=shift)[sys.argv[1]]()

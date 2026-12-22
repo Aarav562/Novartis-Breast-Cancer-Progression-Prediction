@@ -4,5 +4,6 @@ pandas
 scipy
 scikit-learn
 xgboost
+catboost
 lifelines
 six
