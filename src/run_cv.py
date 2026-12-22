@@ -2,7 +2,9 @@
 
   python src/run_cv.py tune      pick hyper-parameters (folds seeded 1000+)
   python src/run_cv.py report    score the chosen models (folds seeded 0+)
-  python src/run_cv.py v2        compare the current ensemble with the first submission
+  python src/run_cv.py overfit   PCA, PLS, lasso, bagging, SVD: held-out score vs training gap
+  python src/run_cv.py final     finalists on fresh folds (seeded 2000+)
+  python src/run_cv.py v2        compare the five-model ensemble with the first submission
   python src/run_cv.py shift     train on one patient type, test on a different one
   python src/run_cv.py nested    re-tune inside every training fold, which shows
                                  how much the fixed settings flatter the score
@@ -16,8 +18,12 @@ from joblib import Parallel, delayed
 from sklearn.model_selection import StratifiedKFold
 
 sys.path.insert(0, str(Path(__file__).parent))
+import compact as C
 import ensemble as E
+import experiments as X_
 import pipeline as P
+import rankers as K
+from history_features import build_history_features
 
 JOBS = 7  # leaves room to run two modes side by side on 16 threads
 FOLDS = 5
@@ -141,7 +147,7 @@ def _old_and_new(X_old, X, t, e, a, b, seeds):
 def _load_both():
     main, tables = P.load_split("data", "train")
     X_old = P.build_features(main, tables).drop(columns=P.COLLECTION_DEPENDENT)
-    return main, X_old, E.build_history_features(main, tables)
+    return main, X_old, build_history_features(main, tables)
 
 
 def v2(repeats=6):
@@ -181,5 +187,52 @@ def shift():
     print(df.drop(columns=["held_out", "n"]).mean().round(4).to_string())
 
 
+def overfit(repeats=3):
+    """Gap = training score minus held-out score; a big gap means memorised noise."""
+    main, X_old, X = _load_both()
+    t, e = main.PROGRESSDAY.to_numpy(), main.PROGRESS.to_numpy()
+    small = X[X_.CLINICAL]
+    counts = main.set_index("USUBJID")[[c for c in main if c.startswith(X_.COUNT_BLOCKS)]]
+    methods = {
+        "submission 1 ridge Cox": (X_old, P.RidgeCox(0.3)),
+        "ridge Cox": (X, P.RidgeCox(1.0)),
+        "kernel Cox": (X, K.KernelCox(0.02, 0.5)),
+        "XGBoost AFT": (X, P.BoostedSurvival("aft", 300, 2)),
+        "17 clinical features": (small, P.RidgeCox(0.1)),
+        **{f"PCA {k}": (X, C.PCACox(k)) for k in (3, 5, 10, 20, 35)},
+        **{f"PLS {k}": (X, X_.PLSRisk(k)) for k in (1, 2, 3)},
+        **{f"elastic net {a}": (X, X_.ElasticNetRisk(a)) for a in (0.02, 0.05, 0.1)},
+        "random-subspace bagging": (X, X_.SubspaceCox()),
+        **{f"clinical + count SVD {k}": (small.join(counts), X_.CountSVDCox(k)) for k in (3, 8, 15)},
+    }
+
+    def one(name, F, model, a, b):
+        model.fit(F.iloc[a], t[a], e[a])
+        return dict(method=name, held_out=cindex(t[b], e[b], model.predict(F.iloc[b])),
+                    train=cindex(t[a], e[a], model.predict(F.iloc[a])))
+    df = pd.DataFrame(Parallel(JOBS)(delayed(one)(n, F, m, a, b) for n, (F, m) in methods.items()
+                                     for _, _, a, b in splits(t, e, repeats, 1000)))
+    df = df.groupby("method", sort=False).mean()
+    print(df.assign(gap=df.train - df.held_out).round(4).to_string())
+
+
+def final(repeats=6):
+    main, X_old, X = _load_both()
+    t, e = main.PROGRESSDAY.to_numpy(), main.PROGRESS.to_numpy()
+
+    def one(r, k, a, b):
+        old = _old_and_new(X_old, X, t, e, a, b, seeds=1)
+        pca = C.pca_risk(X.iloc[a], t[a], e[a], X.iloc[b])
+        pred = dict(submission_1=old["first_submission"], five_models=old["ensemble"], pca=pca,
+                    pca_and_submission_1=P.rank_average([pca, old["first_submission"]]))
+        return dict(repeat=r, fold=k, **{n: cindex(t[b], e[b], p) for n, p in pred.items()})
+    df = pd.DataFrame(Parallel(JOBS)(delayed(one)(*s) for s in splits(t, e, repeats, 2000)))
+    print(summarise(df).to_string())
+    for other in ("submission_1", "five_models"):
+        d = df.pca - df[other]
+        print(f"pca - {other}: {d.mean():+.4f}, wins {(d > 0).mean():.0%} of {len(d)}")
+
+
 if __name__ == "__main__":
-    dict(tune=tune, report=report, nested=nested, v2=v2, shift=shift)[sys.argv[1]]()
+    dict(tune=tune, report=report, nested=nested, v2=v2, shift=shift,
+         overfit=overfit, final=final)[sys.argv[1]]()

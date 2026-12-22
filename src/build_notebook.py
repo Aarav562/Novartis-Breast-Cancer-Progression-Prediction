@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 
 HERE = Path(__file__).parent
-MODULES = ["pipeline", "history_features", "rankers", "ensemble"]
+MODULES = ["pipeline", "history_features", "rankers", "compact", "submission"]
 RUN = '''\
 # Locate the data whether Kaggle mounts it at /kaggle/input/<slug> or deeper.
 root = next((p.parent for p in sorted(Path("/kaggle/input").rglob("train.csv"))
@@ -20,10 +20,9 @@ sub.to_csv("submission.csv", index=False)
 print(sub.shape)
 sub.head()
 '''
-INTRO = """# Survival ensemble split by study type
-**Registry patients:** kernel Cox, pairwise ranking, CatBoost horizon classifiers and XGBoost
-survival models on disease-history features, rank-averaged.
-**Trial patients:** a simpler ridge Cox and XGBoost blend.
+INTRO = """# PCA + Cox on disease-history features
+**Registry patients:** Cox models on the first 10 and 20 principal components.
+**Trial patients:** the same, averaged with a simpler ridge Cox and XGBoost blend.
 
 The recency and liver-interaction feature ideas come from
 [Novartis BC V13 Peak 072](https://www.kaggle.com/code/caoyupeng/novartis-bc-v13-peak-072)

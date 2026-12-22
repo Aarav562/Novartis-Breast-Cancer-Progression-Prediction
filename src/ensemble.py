@@ -1,14 +1,7 @@
-"""Current submission, which treats the two study types differently.
-
-Registry patients (STUDYTYPE 2) get linear and tree-based rankers on the disease-history
-features, which cross-validation supports. Trial patients (STUDYTYPE 1) get the simpler
-first-submission model: there are no labelled trial patients to validate the new features
-on, and using them for everyone lowered the public score from 0.71 to 0.70.
-"""
+"""Five-model ensemble used in submissions 2 and 3 (public 0.70), kept for comparison."""
 import numpy as np
 
-from history_features import build_history_features
-from pipeline import BoostedSurvival, build_features, fit_predict_v1, load_split, rank_average
+from pipeline import BoostedSurvival, rank_average
 from rankers import Horizons, KernelCox, PairwiseLinear
 
 # Settings chosen on the tuning folds (seeds 1000+), not on the reporting folds.
@@ -34,15 +27,3 @@ def blend(parts, groups=None):
     """Half linear, half trees, equal weights within each. Weights are not tuned."""
     halves = [rank_average([parts[k] for k in names], groups) for names in (LINEAR, TREES)]
     return rank_average(halves, groups)
-
-
-def fit_predict(train, train_tables, test, test_tables, seeds=5, jobs=4):
-    """Predict each study type with its own model. Ranks are only compared within a type."""
-    y = train.PROGRESSDAY, train.PROGRESS
-    trial = fit_predict_v1(build_features(train, train_tables), *y,
-                           build_features(test, test_tables), test.STUDYTYPE)
-    registry = blend(
-        predict_parts(build_history_features(train, train_tables), *y,
-                      build_history_features(test, test_tables), seeds=seeds, jobs=jobs),
-        test.STUDYTYPE)
-    return np.where(test.STUDYTYPE == 1, trial, registry)
