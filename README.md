@@ -19,7 +19,11 @@ plus XGBoost Cox and AFT, using the features in `src/pipeline.py`.
 |---|---|---|
 | 1. Simple model for everyone | 0.632 | 0.71 |
 | 2. Disease-history ensemble for everyone | 0.656 | 0.70 |
-| 3. Split by study type (current) | 0.656 for registry | pending |
+| 3. Split by study type (current) | 0.656 for registry | 0.70 |
+
+**The first submission is still the best on the public board.** Submissions 1 and 3 give trial
+patients identical predictions, so the drop from 0.71 to 0.70 comes from the registry patients:
+the disease-history ensemble did worse on them publicly despite its better CV.
 
 There are no labelled trial patients, so nothing here validates the trial half of the score.
 The CV gain is also likely optimistic: the feature ideas come from a public notebook whose
