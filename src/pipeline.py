@@ -30,6 +30,11 @@ def load_split(root, split):
     return main, {t: pd.read_csv(root / split / f"{t}.csv") for t in TABLES}
 
 
+def numeric(df):
+    """Empty CSVs load as text, which breaks arithmetic."""
+    return df.astype({c: float for c in df if c != "USUBJID"})
+
+
 def _baseline_and_last(df, day, cols, ids):
     """Baseline (last value at day <= 0), latest value, and change between them."""
     df = df.sort_values(["USUBJID", day], kind="stable")
@@ -49,6 +54,7 @@ def _baseline_and_last(df, day, cols, ids):
 def build_features(main, tables):
     m = main.set_index("USUBJID")
     ids = m.index
+    tables = {k: numeric(v) for k, v in tables.items()}
     X = pd.DataFrame(index=ids)
 
     # Baseline disease and demographics

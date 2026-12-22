@@ -2,6 +2,8 @@
 
   python src/run_cv.py tune      pick hyper-parameters (folds seeded 1000+)
   python src/run_cv.py report    score the chosen models (folds seeded 0+)
+  python src/run_cv.py blend     current submission vs its parts, fresh folds (seeded 3000+)
+                                 and held-out patient types
   python src/run_cv.py overfit   PCA, PLS, lasso, bagging, SVD: held-out score vs training gap
   python src/run_cv.py final     finalists on fresh folds (seeded 2000+)
   python src/run_cv.py v2        compare the five-model ensemble with the first submission
@@ -18,11 +20,13 @@ from joblib import Parallel, delayed
 from sklearn.model_selection import StratifiedKFold
 
 sys.path.insert(0, str(Path(__file__).parent))
+import broad as B
 import compact as C
 import ensemble as E
 import experiments as X_
 import pipeline as P
 import rankers as K
+import submission as S
 from history_features import build_history_features
 
 JOBS = 7  # leaves room to run two modes side by side on 16 threads
@@ -164,11 +168,9 @@ def v2(repeats=6):
     print(f"ensemble - first submission: {d.mean():+.4f}, wins {(d > 0).mean():.0%} of {len(d)}")
 
 
-def shift():
-    """No trial patients are labelled, so hold out whole patient types instead."""
-    main, X_old, X = _load_both()
-    t, e = main.PROGRESSDAY.to_numpy(), main.PROGRESS.to_numpy()
-    held_out = {
+def _patient_types(main, X_old):
+    """No trial patients are labelled, so whole patient types are held out instead."""
+    return {
         "fit and fully assessed": ((X_old.ECOG_last <= 1) & X_old.qtcf_last.notna()
                                    & X_old.SCORE1_last.notna()),
         "premenopausal or <50": (main.MENOSTAT == 1) | (main.AGEGROUP == 1),
@@ -177,6 +179,12 @@ def shift():
         "metastatic at diagnosis": main.STAGEINIT == 8,
         "age 70+": main.AGEGROUP >= 4,
     }
+
+
+def shift():
+    main, X_old, X = _load_both()
+    t, e = main.PROGRESSDAY.to_numpy(), main.PROGRESS.to_numpy()
+    held_out = _patient_types(main, X_old)
 
     def one(name, mask):
         a, b = np.flatnonzero(~mask), np.flatnonzero(mask)
@@ -233,6 +241,29 @@ def final(repeats=6):
         print(f"pca - {other}: {d.mean():+.4f}, wins {(d > 0).mean():.0%} of {len(d)}")
 
 
+def blend(repeats=3):
+    main, tables = P.load_split("data", "train")
+    t, e = main.PROGRESSDAY.to_numpy(), main.PROGRESS.to_numpy()
+    X, X_old = B.build_broad_features(main, tables), P.build_features(main, tables)
+    X_hist = build_history_features(main, tables)
+
+    def one(kind, a, b):
+        p = B.broad_parts(X.iloc[a], t[a], e[a], X.iloc[b])
+        p["simple"] = P.fit_predict_v1(X_old.iloc[a], t[a], e[a], X_old.iloc[b],
+                                       np.zeros(len(b)), seeds=3, nthread=1)
+        p["history"] = C.pca_risk(X_hist.iloc[a], t[a], e[a], X_hist.iloc[b])
+        pred = dict(submission_1=p["simple"], pca=p["history"], horizons=p["horizons"],
+                    broad_panel=S.blend(p, weights=dict(panel=1.0)), blend=S.blend(p))
+        return dict(kind=kind, **{n: cindex(t[b], e[b], r) for n, r in pred.items()})
+    work = [("random folds", a, b) for _, _, a, b in splits(t, e, repeats, 3000)]
+    work += [("patient types", np.flatnonzero(~m.to_numpy()), np.flatnonzero(m.to_numpy()))
+             for m in _patient_types(main, X_old).values()]
+    df = pd.DataFrame(Parallel(JOBS)(delayed(one)(*w) for w in work)).set_index("kind")
+    print(df.groupby("kind").mean().round(4).T.to_string())
+    print("blend beats submission 1:",
+          (df.blend > df.submission_1).groupby("kind").agg(["sum", "size"]).to_dict("index"))
+
+
 if __name__ == "__main__":
     dict(tune=tune, report=report, nested=nested, v2=v2, shift=shift,
-         overfit=overfit, final=final)[sys.argv[1]]()
+         overfit=overfit, final=final, blend=blend)[sys.argv[1]]()

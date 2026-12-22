@@ -5,7 +5,7 @@ Every transformation is learned from the training rows only.
 import numpy as np
 
 from pipeline import RidgeCox
-from rankers import Gaussianize
+from rankers import Gaussianize, martingale_residual
 
 # Fixed from published prognostic factors before scoring anything: liver and visceral
 # spread, bone-only disease, grade, low PR, short treatment-free interval, endocrine
@@ -15,14 +15,6 @@ CLINICAL = ["site4", "n_visceral", "n_sites", "only_site2", "grade_high", "pr_ne
             "ecog_last", "age", "meno", "therapy1", "therapy2", "qol_reserve"]
 
 COUNT_BLOCKS = ("SAESOC_", "SAEHLG_", "CTCSOC_", "CTCHLG_", "MHSOC_", "MHHLG_", "CMATC_")
-
-
-def martingale_residual(time, event):
-    """Observed minus expected events: positive if a patient progressed early."""
-    t, e = np.asarray(time, float), np.asarray(event, float)
-    _, inv = np.unique(t, return_inverse=True)
-    at_risk = np.cumsum(np.bincount(inv)[::-1])[::-1]
-    return e - np.cumsum(np.bincount(inv, e) / at_risk)[inv]
 
 
 class PLSRisk:

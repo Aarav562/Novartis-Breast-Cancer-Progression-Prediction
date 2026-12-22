@@ -4,29 +4,36 @@ Ranks advanced breast cancer patients by risk of earlier progression, using data
 up to day 99 ([competition](https://www.kaggle.com/competitions/novartis-breastcancer)).
 
 ## Current model
-Each study type gets its own model, because the score never compares patients across types.
+A rank average within each study type, using the same recipe for both:
 
-- **Registry patients:** the 85 disease-history features are compressed with PCA, then a Cox
-  model is fitted on the components. The 10- and 20-component versions are averaged.
-- **Trial patients:** that PCA model, averaged by rank with the first submission's simpler
-  model (ridge Cox plus XGBoost). No trial patients are labelled, so this half is a hedge.
+| Weight | Part |
+|---|---|
+| 40% | Broad clinical panel: ridge Cox, two boosted Cox models and extra trees on 460 features (`src/broad.py`) |
+| 20% | Submission 1: ridge Cox plus XGBoost (`src/pipeline.py`) |
+| 20% | CatBoost "progressed by day h" classifiers for days 180, 365, 550 and 730 |
+| 20% | PCA + Cox on 85 disease-history features (`src/compact.py`) |
 
-| Submission | Registry CV | Overfitting gap | Public score |
-|---|---|---|---|
-| 1. Simple model for everyone | 0.626 | 0.064 | 0.71 |
-| 2. Five-model ensemble for everyone | 0.652 | 0.064 | 0.70 |
-| 3. Five-model ensemble for registry, simple model for trial | 0.652 | 0.064 | 0.70 |
-| 4. PCA for registry, half PCA for trial (current) | 0.650 | 0.015 | 0.70 |
+The weights were set before scoring and not tuned. History features are capped at 20%
+because submissions 2 to 4 leaned on them and scored lower publicly despite better CV.
+The author of [Novartis Day 100 Risk Set](https://www.kaggle.com/code/leoprovorov/novartis-day-100-risk-set)
+reports the same pattern: with the trial model held fixed, registry models that won local
+folds dropped the public score, while the broad panel stayed at 0.71.
 
-CV is 6 x 5-fold on folds that were not used for tuning. The gap is the training score minus the
-held-out score. Submissions 1 and 3 give trial patients identical predictions, so the drop
-to 0.70 came from the registry patients, despite the better CV.
+| Submission | Registry CV | Public score |
+|---|---|---|
+| 1. Simple model for everyone | 0.630 | 0.71 |
+| 2. Five-model ensemble for everyone | | 0.70 |
+| 3. Five-model ensemble for registry, simple model for trial | | 0.70 |
+| 4. PCA for registry, half PCA for trial | 0.652 | 0.70 |
+| 5. Broad clinical blend (current) | 0.643 | not submitted yet |
 
-**The first submission is still the best on the public board.** PCA narrowed the gap without
-raising the public score, so overfitting inside the model was not the main problem. What
-submissions 2 to 4 share is the disease-history features, whose ideas come from a public
-notebook whose author chose them using these same training patients. Public scores have only
-two decimals and move by about 0.02 by chance, so this is a likely cause, not a proven one.
+CV is 3 x 5-fold on folds not used for tuning (`run_cv.py blend`). The blend beats
+submission 1 on all 15 folds and on all 6 held-out patient types. On other folds, submission
+2's ensemble scored 0.652 against 0.626 for submission 1.
+
+**Local CV has not predicted the public score.** The history features' ideas came from a public
+notebook whose author chose them using these same training patients, no trial patients are
+labelled, and public scores have two decimals and move by about 0.02 by chance.
 
 ## Ways to limit overfitting that were tried
 | Method | Held-out | Gap |
@@ -49,6 +56,7 @@ SurvivalPFN model, effect directions fixed from published studies, and martingal
 py -3.12 -m venv .venv
 .venv/Scripts/python -m pip install -r requirements.txt
 # download and unzip the competition data into data/
+.venv/Scripts/python src/run_cv.py blend     # current submission vs its parts
 .venv/Scripts/python src/run_cv.py overfit   # compare ways to limit overfitting
 .venv/Scripts/python src/run_cv.py final     # PCA vs earlier submissions, fresh folds
 .venv/Scripts/python src/run_cv.py shift     # train on one patient type, test on another
@@ -57,8 +65,14 @@ py -3.12 -m venv .venv
 `tune`, `report` and `nested` rerun the experiments behind the first submission.
 
 ## Credits
-Recency and liver-interaction feature ideas:
-[Novartis BC V13 Peak 072](https://www.kaggle.com/code/caoyupeng/novartis-bc-v13-peak-072)
-by caoyupeng (Apache 2.0) and the public notebooks it credits. The code here is our own.
+The code here is our own. Ideas come from these public notebooks and the ones they credit:
+
+- [Novartis Day 100 Risk Set](https://www.kaggle.com/code/leoprovorov/novartis-day-100-risk-set):
+  controlled leaderboard comparisons
+- [Clinical Cox + Domain Ranks](https://www.kaggle.com/code/kalidenaiarys/novartis-lb-0-71-clinical-cox-domain-ranks)
+  by Kaliden Aiarys and [Breasts and Hope](https://www.kaggle.com/code/prvsiyan/breasts-and-hope)
+  by prvsiyan (Apache 2.0): the broad panel
+- [Novartis BC V13 Peak 072](https://www.kaggle.com/code/caoyupeng/novartis-bc-v13-peak-072)
+  by caoyupeng (Apache 2.0): recency and liver-interaction features
 
 Competition data must not be redistributed, so `data/` and all CSVs are ignored by git.

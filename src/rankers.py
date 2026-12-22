@@ -103,6 +103,14 @@ class PairwiseLinear:
         return self.prep.transform(X) @ self.w
 
 
+def martingale_residual(time, event):
+    """Observed minus expected events: positive if a patient progressed early."""
+    t, e = np.asarray(time, float), np.asarray(event, float)
+    _, inv = np.unique(t, return_inverse=True)
+    at_risk = np.cumsum(np.bincount(inv)[::-1])[::-1]
+    return e - np.cumsum(np.bincount(inv, e) / at_risk)[inv]
+
+
 def censoring_weight(time, event, at):
     """1 / P(still under observation), from a Kaplan-Meier curve of censoring."""
     t, c = np.asarray(time, float), 1 - np.asarray(event, float)
