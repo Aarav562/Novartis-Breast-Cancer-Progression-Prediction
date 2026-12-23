@@ -22,10 +22,13 @@ The weights were set before scoring and not tuned.
 | 4. PCA on history features for registry, half PCA for trial | 0.70 |
 | 5. Broad clinical blend | 0.71 |
 | 6. Public blend plus our models (current) | 0.71 |
+| 7. Public blend on its own (`notebooks/public_blend.ipynb`, not our work) | **0.72** |
 
-Submission 6 is our best so far, although it displays the same 0.71. Teams with equal rounded
-scores are ordered by their full score, and it moved us from 749th to 537th, past 212 teams
-that had not submitted in between. It still falls short of the public blend's own 0.72.
+Submission 7 is the best on the public board (197th of 3,199 on 23 December 2026). It is other
+people's notebook with nothing changed, so submission 6 is the best that includes our own models.
+Submission 6 displays the same 0.71 as submission 5 but scored higher: teams with equal rounded
+scores are ordered by their full score, and it moved us from 749th to 537th, past 212 teams that
+had not submitted in between.
 
 Validation of submission 6 on fresh folds and held-out patient types (`run_cv.py anchor`):
 
@@ -87,15 +90,17 @@ py -3.12 -m venv .venv
 `tune`, `report` and `nested` rerun the experiments behind the first submission.
 
 ## Credits
-**Third-party code.** `src/public_blend.py` is reused under the
-[Apache License 2.0](LICENSES/Apache-2.0.txt); the rest of this repository is under the MIT
-licence. It comes from [Breasts and Hope](https://www.kaggle.com/code/prvsiyan/breasts-and-hope)
+**Third-party code.** `src/public_blend.py` and `notebooks/public_blend.ipynb` are reused under
+the [Apache License 2.0](LICENSES/Apache-2.0.txt), and `notebooks/submission.ipynb` includes a
+copy of the first; the rest of this repository is under the MIT licence. The code comes from [Breasts and Hope](https://www.kaggle.com/code/prvsiyan/breasts-and-hope)
 by prvsiyan, as packaged in
 [How to Hit 0.72 Verified](https://www.kaggle.com/code/dosssi4nzk/how-to-hit-0-72-verified-novartis-survival)
 by dosssi4nzk, and re-implements
 [Novartis BC V13 Peak 072](https://www.kaggle.com/code/caoyupeng/novartis-bc-v13-peak-072)
 by caoyupeng. Its parts were designed by caoyupeng, kalidenaiarys, Roman M, AlekseiProvorov,
-Malyshev Danil and goodpjw2008. Our changes are listed at the top of the file.
+Malyshev Danil and goodpjw2008. Changes are listed at the top of each file. The notebook also
+needs SurvivalPFN from
+[survivalpfn-v01-offline](https://www.kaggle.com/datasets/leoprovorov/survivalpfn-v01-offline).
 
 **Ideas**, with our own code:
 
