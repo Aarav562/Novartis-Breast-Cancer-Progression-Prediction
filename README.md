@@ -21,7 +21,11 @@ The weights were set before scoring and not tuned.
 | 3. The same for registry, simple model for trial | 0.70 |
 | 4. PCA on history features for registry, half PCA for trial | 0.70 |
 | 5. Broad clinical blend | 0.71 |
-| 6. Public blend plus our models (current) | pending |
+| 6. Public blend plus our models (current) | 0.71 |
+
+Submission 6 is our best so far, although it displays the same 0.71. Teams with equal rounded
+scores are ordered by their full score, and it moved us from 749th to 537th, past 212 teams
+that had not submitted in between. It still falls short of the public blend's own 0.72.
 
 Validation of submission 6 on fresh folds and held-out patient types (`run_cv.py anchor`):
 
