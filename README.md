@@ -4,15 +4,35 @@ Ranks advanced breast cancer patients by risk of earlier progression, using data
 up to day 99 ([competition](https://www.kaggle.com/competitions/novartis-breastcancer)).
 
 ## Current model
-A rank average within each study type, using the same recipe for both:
+**Trial patients** get the public seven-model blend (`src/public_blend.py`, **third-party code**,
+see Credits), exactly as in submission 7. **Registry patients** get a rank average:
 
 | Weight | Part |
 |---|---|
-| 60% | The public seven-model blend that scored 0.72 (`src/public_blend.py`, **third-party code**, see Credits) |
-| 20% | Our submission 5: broad clinical panel, Cox + XGBoost, "progressed by day h" classifiers, PCA + Cox |
-| 20% | Our models of progression-free time (`src/pseudo.py`): ridge, extra trees, boosted trees and SVR, trained on jackknife pseudo-values so censored patients count too |
+| 50% | The same public blend |
+| 25% | Our textbook model: 50 clean clinical columns plus 8 features on time since treatment, speed of relapse, treatment resistance and spread |
+| 25% | Our disease-history model (85 features) |
 
-The weights were set before scoring and not tuned.
+Each of our models (`src/registry.py`) averages a kernel Cox model, a pairwise ranker, "progressed
+by day h" classifiers, a boosted failure-time model and models of progression-free time. The
+weights and the acceptance rule were set before scoring.
+
+| Registry patients (`run_cv.py registry`) | 10 fresh folds | 6 patient types |
+|---|---|---|
+| Public blend | 0.646 | 0.624 |
+| Textbook model | 0.648 | 0.620 |
+| History model | 0.659 | 0.631 |
+| **Current blend** | 0.654 | 0.628 |
+
+The blend beats the public one on 9 of 10 folds and 5 of 6 patient types. That is worth about
++0.003 on the overall score, too little to show reliably at two decimals. The history model
+scores higher here but is held to 25%: models led by it scored lower in public, and its feature
+ideas were chosen by others on these same patients.
+
+Where the history gain comes from (a one-off check averaging three models on the tuning folds): submission
+1's features 0.626, without vitals, ECG and side-effect counts 0.632, plus the 8 textbook features
+0.637, all 85 history features 0.650. Visit patterns, gaps between visits, medication counts and
+QRS/PR intervals were tried for the registry and did not help.
 
 | Submission | Public score |
 |---|---|
@@ -21,8 +41,9 @@ The weights were set before scoring and not tuned.
 | 3. The same for registry, simple model for trial | 0.70 |
 | 4. PCA on history features for registry, half PCA for trial | 0.70 |
 | 5. Broad clinical blend | 0.71 |
-| 6. Public blend plus our models (current) | 0.71 |
+| 6. Public blend plus our models | 0.71 |
 | 7. Public blend on its own (`notebooks/public_blend.ipynb`, not our work) | **0.72** |
+| 8. Our registry model, public blend for trial (current) | not submitted yet |
 
 Submission 7 is the best on the public board (197th of 3,199 on 23 December 2026). It is other
 people's notebook with nothing changed, so submission 6 is the best that includes our own models.
@@ -80,7 +101,8 @@ SurvivalPFN model, effect directions fixed from published studies, and martingal
 py -3.12 -m venv .venv
 .venv/Scripts/python -m pip install -r requirements.txt
 # download and unzip the competition data into data/
-.venv/Scripts/python src/run_cv.py anchor    # current submission vs its parts (25 min)
+.venv/Scripts/python src/run_cv.py registry  # current registry model vs the public blend (25 min)
+.venv/Scripts/python src/run_cv.py anchor    # submission 6 vs its parts (25 min)
 .venv/Scripts/python src/run_cv.py blend     # submission 5 vs its parts
 .venv/Scripts/python src/run_cv.py overfit   # compare ways to limit overfitting
 .venv/Scripts/python src/run_cv.py final     # PCA vs earlier submissions, fresh folds
@@ -98,8 +120,8 @@ by prvsiyan, as packaged in
 by dosssi4nzk, and re-implements
 [Novartis BC V13 Peak 072](https://www.kaggle.com/code/caoyupeng/novartis-bc-v13-peak-072)
 by caoyupeng. Its parts were designed by caoyupeng, kalidenaiarys, Roman M, AlekseiProvorov,
-Malyshev Danil and goodpjw2008. Changes are listed at the top of each file. The notebook also
-needs SurvivalPFN from
+Malyshev Danil and goodpjw2008. Changes are listed at the top of each file. Both notebooks
+need SurvivalPFN from
 [survivalpfn-v01-offline](https://www.kaggle.com/datasets/leoprovorov/survivalpfn-v01-offline).
 
 **Ideas**, with our own code:

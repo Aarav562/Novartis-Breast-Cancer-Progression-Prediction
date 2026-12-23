@@ -9,9 +9,10 @@ caoyupeng (probit ensemble, interval hazard), Malyshev Danil (domain pair) and
 goodpjw2008 (compact models). All are public Kaggle notebooks under Apache 2.0.
 
 Changes made here: kept only what PublicBlend needs, removed the module-level data loading,
-removed SurvivalPFN from the trial's "day 100" model (about 7% of the trial weight), and
-made the interval hazard's number of folds a constant so validation can use fewer.
+made SurvivalPFN optional (about 7% of the trial weight; it needs an extra dataset), and made
+the interval hazard's number of folds a constant so validation can use fewer.
 """
+import os
 import time
 
 import numpy as np
@@ -532,6 +533,31 @@ def recency_table(base, tabs):
 
 MEASURED = 14                                                                # the last 14 columns of recency_table
 
+def landmark_table(base, tabs):
+    """AlekseiProvorov's columns for SurvivalPFN. Visits count in two windows only, day -45 to 14 and day 56 to 99, so that patients with many visits and with few mean the same thing."""
+    b = base.set_index(ID); med = tabs["PriorMED"].sort_values([ID, "PTMEDSTARTDAY"]); med = med[med.PTMEDSTARTDAY <= 0]; g = med.groupby(ID); known = lambda flag, col: yes(flag).where(b[col].notna())
+    among = lambda ids: pd.Series(b.index.isin(ids).astype(float), index=b.index); n = lambda s: s.reindex(b.index).fillna(0); grade = grade_known(b)
+    A = b[["AGEGROUP", "MENOSTAT", "META", "LOC", "STAGEINIT", "STAGEBSL", *SITES, *RECEPTORS, *[f"THERAPY{k}" for k in range(1, 5)]]].astype(float)
+    A["grade_high"], A["old"], A["denovo"], A["late_stage"] = yes(grade >= 3).where(grade.notna()), known(b.AGEGROUP >= 4, "AGEGROUP"), known(b.STAGEINIT == 8, "STAGEINIT"), known(b.STAGEINIT >= 5, "STAGEINIT")
+    A["sites"], A["since"], A["new"] = b[SITES].sum(axis=1, min_count=1), np.log1p((-b.STAGEINITDAY).clip(lower=0) / YEAR), known(b.STAGEINITDAY >= -365, "STAGEINITDAY")
+    A["prior"], A["classes"], A["lines"] = among(med[ID]), n(g.PTMEDNAM.nunique()), np.log1p(n(g.size()))
+    for k in (1, 2, 3): A[f"setting{k}"] = among(med[ID][med.PTMEDSET == k])
+    for c in ("PTMEDBRESP", "PTMEDREAS"): A["last_" + c] = g[c].last()                          # .last() skips blanks
+    end = med[med.PTMEDENDDAY <= 0].groupby(ID).PTMEDENDDAY.max(); A["pd"] = among(med[ID][(med.PTMEDREAS == 1) | (med.PTMEDBRESP == 4)]); A["free"], A["ended_lately"] = np.log1p(-end / YEAR), yes(end >= -365)
+    A["radiation"], A["surgery"] = among(tabs["PriorRAD"][ID]), among(tabs["PriorSUR"][ID])
+    def windows(t, day, value, name):
+        d = t.assign(value=value)[[ID, day, "value"]].dropna(); A[name + "_base"], A[name + "_last"] = (d[d[day].between(*w)].groupby(ID).value.median() for w in ((-45, 14), (56, 99)))
+        return A[name + "_last"] - A[name + "_base"]
+    names = []
+    for t, day, c, scale, zero in (("ECOG", "ECOGDAY", "ECOG", 1 / 4, 0), ("QS1", "QSDAY", "SCORE1", -.01, 1), ("QS1", "QSDAY", "SCORE2", -.01, 1), ("QS1", "QSDAY", "SCORE3", .01, 0), ("QS2", "QSDAY", "SCORE4", .01, 0), ("QS2", "QSDAY", "SCORE5", -.01, 1)):
+        A[c + "_change"] = windows(tabs[t], day, (tabs[t][c] * scale + zero).clip(0, 1), c); names.append(c)      # every score from 0 (well) to 1 (ill)
+    for w in ("base", "last", "change"): A["burden_" + w] = A[[f"{c}_{w}" for c in names[1:]]].mean(axis=1)
+    for w in ("base", "last"): A["unwell_" + w] = yes(A["ECOG_" + w] > 0).where(A["ECOG_" + w].notna())
+    vs = tabs["VS"]; pulse = vs.SYSBP - vs.DIABP
+    for c, v in (("WEIGHT", vs.WEIGHT), ("HRTRATE", vs.HRTRATE), ("SYSBP", vs.SYSBP), ("pulse", pulse), ("rate_to_pressure", vs.HRTRATE / vs.SYSBP.replace(0, np.nan))): windows(vs, "VSTESTDAY", v, c)
+    A["weight_change"] = (A.WEIGHT_last - A.WEIGHT_base) / A.WEIGHT_base.replace(0, np.nan)
+    return A.astype(float).replace([np.inf, -np.inf], np.nan)
+
 def scaling(centre="mean", ddof=1, floor=None, percentiles=True, limit=None):
     """Median fill without a flag for missing values, then z-scores. floor: smallest spread to divide by. limit: cut the z-scores there."""
     def fitted(X):
@@ -604,6 +630,17 @@ class CatCox(Ranker):
         self.m = CatBoostRegressor(loss_function="Cox", iterations=420, depth=4, learning_rate=.035, l2_leaf_reg=12, random_seed=self.seed, thread_count=4, verbose=False, allow_writing_files=False).fit(X.values, np.where(E == 1, T, -T))
     def risk(self, X): return self.m.predict(X.values)
 
+class SurvivalPFN(Ranker):
+    """SurvivalPFN v0.1 (Shi-ang Qi, Vahid Balazadeh and collaborators): a transformer trained on synthetic survival tables that reads our training patients as context. Runs on the CPU. Ranks by median and by mean time without progression, one half each."""
+    SHA = "a7b844809ad2dc5a675384704f7b6d85dfb88e96b82031c4542ce90a4fd439bb"
+    def learn(self, X, T, E):
+        import hashlib, pathlib, sys, torch
+        folder = pathlib.Path(os.environ.get("NOVARTIS_PFN_PATH", "/kaggle/input")); weights = next(folder.rglob("survivalpfn_v0.1.pt")); assert hashlib.sha256(weights.read_bytes()).hexdigest() == self.SHA
+        sys.path.insert(0, str(next(folder.rglob("survival_estimator.py")).parent.parent)); os.environ["TORCH_FORCE_WEIGHTS_ONLY_LOAD"] = "1"
+        from survivalpfn import SurvivalEstimator
+        torch.manual_seed(19); self.use = X.columns[X.nunique() > 1]; self.m = SurvivalEstimator(device="cpu", model_path=str(weights)).fit(X=X[self.use].values.astype(np.float32), T=(T - 99).astype(np.float32), delta=E.astype(np.float32))
+    def risk(self, X): curve = self.m.predict_event_distribution(X[self.use].values.astype(np.float32)); return .5 * rank01(-curve.median().detach().numpy()) + .5 * rank01(-curve.rmst().detach().numpy())
+
 class IntervalHazard(Ranker):
     """caoyupeng's discrete hazard: one row per patient and interval survived so far, and CatBoost says whether the disease progresses in it. Early intervals count more."""
     edges, share = np.array([0, 90, 180, 365, 540, 730, 1095, 1825, np.inf]), np.array([1.2, 1.2, 1.1, 1.0, .9, .8, .7, .5])
@@ -652,9 +689,10 @@ class ClinicalTrio:
 
 class PublicBlend:
     """fit on the training patients, then predict for the patients of one study type at a time. `parts` keeps the ranks of the seven models."""
+    def __init__(self, pfn=False): self.pfn = pfn
     def tables(self, base, tabs):
         tabs = {k: tabs[k].reindex(columns=c).astype({x: float for x in c if x != ID}) for k, c in self.layout.items()}      # a table can be empty for one study type: keep its columns, as numbers
-        F = build_features(base, tabs, False).reset_index(drop=True); return dict(wide=F, probit=probit_table(base, tabs), trio=trio_tables(base, tabs), pair=domain_pair_table(base, tabs), recent=recency_table(base, tabs))
+        F = build_features(base, tabs, False).reset_index(drop=True); return dict(wide=F, probit=probit_table(base, tabs), trio=trio_tables(base, tabs), pair=domain_pair_table(base, tabs), recent=recency_table(base, tabs), landmark=landmark_table(base, tabs) if self.pfn else None)
     def fit(self, base, tabs, T, E, repeats=10):
         self.layout = {k: list(t.columns) for k, t in tabs.items()}; X = self.tables(base, tabs); F = X["wide"][usable_columns(X["wide"])]; self.wide = list(F); menu = feature_sets(list(F)); core = menu["CORE"]; clinical = [c for c in core if c.startswith(("p_", "m_", "r_", "s_", "e_", "q_"))]; few = list(X["recent"])[:-MEASURED]
         steps = dict(panel=lambda: ForkClinical(core, menu["NOSCHED"]).fit(F, T, E),
@@ -665,6 +703,7 @@ class PublicBlend:
                      pair_cox=lambda: Filled(CoxRidge(.3)).fit(X["pair"], T, E), pair_trees=lambda: Filled(ETMart()).fit(X["pair"], T, E),
                      wide_days=lambda: Filled(ByDay(WEEKS), clinical).fit(F, T, E), few_days=lambda: [Filled(ByDay(WEEKS, lambda s=s: cat_yes_no(s)), few).fit(X["recent"], T, E) for s in range(3)],
                      more_days=lambda: [Filled(ByDay(WEEKS, lambda s=s: cat_yes_no(s))).fit(X["recent"], T, E) for s in range(3)], few_pairs=lambda: Filled(LinePairs(.5, most=400_000), few).fit(X["recent"], T, E))
+        if self.pfn: steps["pfn"] = lambda: SurvivalPFN().fit(X["landmark"], T, E)
         self.m, self.seconds = {}, {}
         for name, step in steps.items(): t0 = time.time(); self.m[name] = step(); self.seconds[name] = round(time.time() - t0)
         return self
@@ -672,6 +711,7 @@ class PublicBlend:
         X = self.tables(base, tabs); X["wide"] = X["wide"].reindex(columns=self.wide); m = self.m; r = lambda name, table: rank01(m[name].predict(X[table])); bag = lambda name: rank01(np.mean([rank01(k.predict(X["recent"])) for k in m[name]], axis=0)); wide = r("panel", "wide")
         if study == "trial":
             cox = rank01(.65 * r("cox", "wide") + .35 * r("cox_opponents", "wide")); day100 = .65 * wide + .35 * cox
+            if self.pfn: day100 = .65 * day100 + .35 * rank01(m["pfn"].predict(X["landmark"]))
             last = .40 * r("cox_opponents", "wide") + .30 * r("pairs_balanced", "wide") + .30 * r("wide_days", "wide")
         else: day100 = .65 * wide + .35 * r("by_year", "wide"); last = bag("few_days") + bag("more_days") + r("few_pairs", "recent")
         ranks = [wide, rank01(m["trio"].predict(X["trio"], study)), rank01(day100), r("probit", "probit"), r("hazard", "probit"), rank01(r("pair_cox", "pair") + r("pair_trees", "pair"))]
