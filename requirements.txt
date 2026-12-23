@@ -7,3 +7,5 @@ xgboost
 catboost
 lifelines
 six
+torch
+joblib

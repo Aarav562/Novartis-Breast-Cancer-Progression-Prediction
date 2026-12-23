@@ -2,8 +2,10 @@
 
   python src/run_cv.py tune      pick hyper-parameters (folds seeded 1000+)
   python src/run_cv.py report    score the chosen models (folds seeded 0+)
-  python src/run_cv.py blend     current submission vs its parts, fresh folds (seeded 3000+)
-                                 and held-out patient types
+  python src/run_cv.py anchor    current submission vs its parts (folds seeded 4000+ and
+                                 held-out patient types); about 25 minutes
+  python src/run_cv.py blend     submission 5 vs its parts (folds seeded 3000+ and
+                                 held-out patient types)
   python src/run_cv.py overfit   PCA, PLS, lasso, bagging, SVD: held-out score vs training gap
   python src/run_cv.py final     finalists on fresh folds (seeded 2000+)
   python src/run_cv.py v2        compare the five-model ensemble with the first submission
@@ -25,6 +27,8 @@ import compact as C
 import ensemble as E
 import experiments as X_
 import pipeline as P
+import pseudo as Q
+import public_blend as A
 import rankers as K
 import submission as S
 from history_features import build_history_features
@@ -264,6 +268,37 @@ def blend(repeats=3):
           (df.blend > df.submission_1).groupby("kind").agg(["sum", "size"]).to_dict("index"))
 
 
+def anchor(repeats=2):
+    """The public blend is fitted with fewer seeds and bags here, to keep the run time sane."""
+    main, tables = P.load_split("data", "train")
+    t, e = main.PROGRESSDAY.to_numpy(), main.PROGRESS.to_numpy()
+    X = B.build_broad_features(main, tables)
+
+    def rows(i):
+        part = main.iloc[i].reset_index(drop=True)
+        return part, {k: v[v.USUBJID.isin(part.USUBJID)].reset_index(drop=True)
+                      for k, v in tables.items()}
+
+    def one(kind, a, b):
+        A.ClinicalTrio.seeds, A.HAZARD_BAGS = (512,), (2, 1)
+        (train, train_tables), (test, test_tables) = rows(a), rows(b)
+        F, F_test, cols = X.iloc[a], X.iloc[b], S.rmst_columns(X.iloc[a])
+        parts = dict(
+            ours=S.submission_5(F, train, train_tables, F_test, test, test_tables, 1, 2),
+            rmst=Q.RMSTRanker().fit(F[cols], t[a], e[a]).predict(F_test[cols]),
+            public=S.public_ranks(train, train_tables, test, test_tables, repeats=0))
+        pred = dict(parts, blend=S.weighted_ranks(parts, S.ANCHOR))
+        return dict(kind=kind, **{n: cindex(t[b], e[b], p) for n, p in pred.items()})
+    work = [("random folds", a, b) for _, _, a, b in splits(t, e, repeats, 4000)]
+    work += [("patient types", np.flatnonzero(~m.to_numpy()), np.flatnonzero(m.to_numpy()))
+             for m in _patient_types(main, P.build_features(main, tables)).values()]
+    df = pd.DataFrame(Parallel(3)(delayed(one)(*w) for w in work)).set_index("kind")
+    print(df.groupby("kind").mean().round(4).T.to_string())
+    for other in ("public", "ours"):
+        print(f"blend beats {other}:", (df.blend > df[other]).groupby("kind").agg(["sum", "size"])
+              .to_dict("index"))
+
+
 if __name__ == "__main__":
     dict(tune=tune, report=report, nested=nested, v2=v2, shift=shift,
-         overfit=overfit, final=final, blend=blend)[sys.argv[1]]()
+         overfit=overfit, final=final, blend=blend, anchor=anchor)[sys.argv[1]]()

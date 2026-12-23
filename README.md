@@ -8,32 +8,49 @@ A rank average within each study type, using the same recipe for both:
 
 | Weight | Part |
 |---|---|
-| 40% | Broad clinical panel: ridge Cox, two boosted Cox models and extra trees on 460 features (`src/broad.py`) |
-| 20% | Submission 1: ridge Cox plus XGBoost (`src/pipeline.py`) |
-| 20% | CatBoost "progressed by day h" classifiers for days 180, 365, 550 and 730 |
-| 20% | PCA + Cox on 85 disease-history features (`src/compact.py`) |
+| 60% | The public seven-model blend that scored 0.72 (`src/public_blend.py`, **third-party code**, see Credits) |
+| 20% | Our submission 5: broad clinical panel, Cox + XGBoost, "progressed by day h" classifiers, PCA + Cox |
+| 20% | Our models of progression-free time (`src/pseudo.py`): ridge, extra trees, boosted trees and SVR, trained on jackknife pseudo-values so censored patients count too |
 
-The weights were set before scoring and not tuned. History features are capped at 20%
-because submissions 2 to 4 leaned on them and scored lower publicly despite better CV.
-The author of [Novartis Day 100 Risk Set](https://www.kaggle.com/code/leoprovorov/novartis-day-100-risk-set)
-reports the same pattern: with the trial model held fixed, registry models that won local
-folds dropped the public score, while the broad panel stayed at 0.71.
+The weights were set before scoring and not tuned.
 
-| Submission | Registry CV | Public score |
+| Submission | Public score |
+|---|---|
+| 1. Simple Cox + XGBoost for everyone | 0.71 |
+| 2. Five models on disease-history features | 0.70 |
+| 3. The same for registry, simple model for trial | 0.70 |
+| 4. PCA on history features for registry, half PCA for trial | 0.70 |
+| 5. Broad clinical blend | 0.71 |
+| 6. Public blend plus our models (current) | pending |
+
+Validation of submission 6 on fresh folds and held-out patient types (`run_cv.py anchor`):
+
+| | 10 random folds | 6 patient types |
 |---|---|---|
-| 1. Simple model for everyone | 0.630 | 0.71 |
-| 2. Five-model ensemble for everyone | | 0.70 |
-| 3. Five-model ensemble for registry, simple model for trial | | 0.70 |
-| 4. PCA for registry, half PCA for trial | 0.652 | 0.70 |
-| 5. Broad clinical blend (current) | 0.643 | not submitted yet |
+| Submission 1 | 0.630 | 0.614 |
+| Submission 5 | 0.642 | 0.621 |
+| Public blend alone | 0.643 | 0.624 |
+| RMST models alone | 0.636 | 0.614 |
+| **Submission 6** | 0.643 | 0.624 |
 
-CV is 3 x 5-fold on folds not used for tuning (`run_cv.py blend`). The blend beats
-submission 1 on all 15 folds and on all 6 held-out patient types. On other folds, submission
-2's ensemble scored 0.652 against 0.626 for submission 1.
+Adding our models helps the public blend by only about 0.001, winning 7 of 10 folds and 4 of 6
+patient types, so most of any gain over submission 5 comes from the public blend. These runs
+use fewer seeds and bags than the real one. Leaving SurvivalPFN out barely changes the public
+blend (rank correlation 0.998).
 
-**Local CV has not predicted the public score.** The history features' ideas came from a public
-notebook whose author chose them using these same training patients, no trial patients are
-labelled, and public scores have two decimals and move by about 0.02 by chance.
+**Local CV has not predicted the public score.** No trial patients are labelled, public scores
+have two decimals and move by about 0.02 by chance, and the public blend's weights were
+themselves chosen by looking at public scores.
+
+## What the public notebooks do (survey, 23 December 2026)
+- **Models:** most notebooks at 0.72 are copies of one blend: Cox, boosted trees, pairwise
+  rankers and "progressed by day h" classifiers. Nothing public explains the single 0.77.
+- **Data:** nearly all use only the competition data. Some add models pretrained on synthetic
+  data (SurvivalPFN, TabPFN).
+- **The two halves:** prvsiyan split public scores with probe submissions and found about 0.76
+  on trial and 0.66 on registry patients. Broad models lead on the trial half.
+- **Not used here:** pseudo-labelling test patients and outside patient data, because the
+  organisers had not answered whether the rules allow them.
 
 ## Ways to limit overfitting that were tried
 | Method | Held-out | Gap |
@@ -56,7 +73,8 @@ SurvivalPFN model, effect directions fixed from published studies, and martingal
 py -3.12 -m venv .venv
 .venv/Scripts/python -m pip install -r requirements.txt
 # download and unzip the competition data into data/
-.venv/Scripts/python src/run_cv.py blend     # current submission vs its parts
+.venv/Scripts/python src/run_cv.py anchor    # current submission vs its parts (25 min)
+.venv/Scripts/python src/run_cv.py blend     # submission 5 vs its parts
 .venv/Scripts/python src/run_cv.py overfit   # compare ways to limit overfitting
 .venv/Scripts/python src/run_cv.py final     # PCA vs earlier submissions, fresh folds
 .venv/Scripts/python src/run_cv.py shift     # train on one patient type, test on another
@@ -65,14 +83,24 @@ py -3.12 -m venv .venv
 `tune`, `report` and `nested` rerun the experiments behind the first submission.
 
 ## Credits
-The code here is our own. Ideas come from these public notebooks and the ones they credit:
+**Third-party code.** `src/public_blend.py` is reused under the
+[Apache License 2.0](LICENSES/Apache-2.0.txt); the rest of this repository is under the MIT
+licence. It comes from [Breasts and Hope](https://www.kaggle.com/code/prvsiyan/breasts-and-hope)
+by prvsiyan, as packaged in
+[How to Hit 0.72 Verified](https://www.kaggle.com/code/dosssi4nzk/how-to-hit-0-72-verified-novartis-survival)
+by dosssi4nzk, and re-implements
+[Novartis BC V13 Peak 072](https://www.kaggle.com/code/caoyupeng/novartis-bc-v13-peak-072)
+by caoyupeng. Its parts were designed by caoyupeng, kalidenaiarys, Roman M, AlekseiProvorov,
+Malyshev Danil and goodpjw2008. Our changes are listed at the top of the file.
 
-- [Novartis Day 100 Risk Set](https://www.kaggle.com/code/leoprovorov/novartis-day-100-risk-set):
-  controlled leaderboard comparisons
-- [Clinical Cox + Domain Ranks](https://www.kaggle.com/code/kalidenaiarys/novartis-lb-0-71-clinical-cox-domain-ranks)
-  by Kaliden Aiarys and [Breasts and Hope](https://www.kaggle.com/code/prvsiyan/breasts-and-hope)
-  by prvsiyan (Apache 2.0): the broad panel
-- [Novartis BC V13 Peak 072](https://www.kaggle.com/code/caoyupeng/novartis-bc-v13-peak-072)
-  by caoyupeng (Apache 2.0): recency and liver-interaction features
+**Ideas**, with our own code:
+
+- Progression-free-time pseudo-values:
+  [Day 100 Risk Set](https://www.kaggle.com/code/leoprovorov/novartis-day-100-risk-set) and
+  [Two Clocks](https://www.kaggle.com/code/dxeeeee/novartis-two-clocks-for-survival-ranking)
+- The broad panel:
+  [Clinical Cox + Domain Ranks](https://www.kaggle.com/code/kalidenaiarys/novartis-lb-0-72-clinical-cox-7-ranker-blend)
+  and Breasts and Hope
+- Recency and liver-interaction features: Novartis BC V13 Peak 072
 
 Competition data must not be redistributed, so `data/` and all CSVs are ignored by git.
