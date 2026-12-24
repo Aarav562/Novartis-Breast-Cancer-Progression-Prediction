@@ -43,10 +43,18 @@ QRS/PR intervals were tried for the registry and did not help.
 | 5. Broad clinical blend | 0.71 |
 | 6. Public blend plus our models | 0.71 |
 | 7. Public blend on its own (`notebooks/public_blend.ipynb`, not our work) | **0.72** |
-| 8. Our registry model, public blend for trial (current) | not submitted yet |
+| 8. Our registry model, public blend for trial (current) | 0.71 |
 
-Submission 7 is the best on the public board (197th of 3,199 on 23 December 2026). It is other
-people's notebook with nothing changed, so submission 6 is the best that includes our own models.
+Submission 7 is the best on the public board (197th of 3,199 on 23 December 2026, 261st of 3,423 a
+day later). It is other people's notebook with nothing changed.
+
+**Submission 8 did better locally but worse in public.** Its trial predictions equal submission
+7's, so the drop comes from the registry patients. In a one-off check on random groups of 200
+held-out patients (about the size of the public registry share), it scored below submission 7 in
+about 18% of them, so one drop could be chance. But submission 3 also changed only the registry
+half of submission 1, also added disease-history features, and also dropped. Both drops together
+happened in about 2% of such groups, so the local gain from those features is probably overstated.
+
 Submission 6 displays the same 0.71 as submission 5 but scored higher: teams with equal rounded
 scores are ordered by their full score, and it moved us from 749th to 537th, past 212 teams that
 had not submitted in between.
